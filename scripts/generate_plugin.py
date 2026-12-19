@@ -297,7 +297,7 @@ Generate a single, complete, compilable Kotlin file `{plugin_name}Provider.kt` f
 CRITICAL SPA / API RULE:
 - CloudStream3 `app.get(url)` does NOT execute JavaScript!
 - Inspect `is_spa_shell`, `static_html_excerpt`, `site_api_endpoints`, and `sample_api_endpoints`.
-- If `static_html_excerpt` is an empty SPA shell (e.g. React/Vue/Next root div) and `site_api_endpoints` / `sample_api_endpoints` contain real JSON API endpoints (like TMDB, `/api/...`, etc.), DO NOT scrape `app.get(mainUrl).document` for HTML cards — instead call those real JSON API endpoints with `app.get(apiUrl).text` + `AppUtils.parseJson<...>(text)` (with `@JsonProperty` data classes from `com.fasterxml.jackson.annotation.JsonProperty`).
+- If `static_html_excerpt` is an empty SPA shell (e.g. React/Vue/Next root div) and `site_api_endpoints` / `sample_api_endpoints` contain real JSON API endpoints (like TMDB, `/api/...`, etc.), DO NOT scrape `app.get(mainUrl).document` for HTML cards — instead call those real JSON API endpoints with `app.get(apiUrl).parsedSafe<MyDto>()` (preferred, no extra import needed) or `import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson` / `import com.lagradost.cloudstream3.utils.AppUtils.parseJson` (with `@JsonProperty` data classes from `com.fasterxml.jackson.annotation.JsonProperty`). NEVER call bare `parseJson(...)` without importing `com.lagradost.cloudstream3.utils.AppUtils.parseJson`.
 - For `loadLinks`, inspect `sample_iframes`, `sample_media`, and `sample_api_endpoints` to construct the real embed/stream URLs (and pass embed URLs to `loadExtractor(embedUrl, mainUrl, subtitleCallback, callback)` or direct `.m3u8`/`.mp4` URLs to `newExtractorLink(...)`).
 
 REQUIREMENTS:
@@ -342,7 +342,7 @@ Fix all Gradle / Kotlin compilation errors in the following CloudStream3 provide
 
 RULES:
 - Preserve the exact `package` declaration and class name.
-- Fix any deprecated/missing imports, wrong method signatures, nullability errors, or incompatible `ExtractorLink` / `newExtractorLink` / `LoadResponse` calls.
+- Fix any deprecated/missing imports (e.g., `import com.lagradost.cloudstream3.utils.AppUtils.parseJson`, `import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson`, `import com.fasterxml.jackson.annotation.JsonProperty`, or use `app.get(url).parsedSafe<MyDto>()`), wrong method signatures, nullability errors, or incompatible `ExtractorLink` / `newExtractorLink` / `LoadResponse` calls.
 - Output ONLY the full fixed Kotlin source file with NO markdown fences and NO commentary.
 
 CURRENT KOTLIN FILE:
