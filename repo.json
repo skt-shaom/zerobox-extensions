@@ -1,0 +1,8 @@
+{
+  "name": "Zerobox Extensions",
+  "description": "Personal auto-generated CloudStream3 extensions",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/skt-shaom/zerobox-extensions/builds/plugins.json"
+  ]
+}

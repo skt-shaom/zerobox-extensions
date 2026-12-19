@@ -1,0 +1,156 @@
+name: Auto-Generate CS3 Plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin_name:
+        description: "Plugin name (e.g., CineZone)"
+        required: true
+        type: string
+      site_url:
+        description: "Target website URL (https://...)"
+        required: true
+        type: string
+      sample_video_url:
+        description: "Optional sample video/episode page URL"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: generate-plugin
+  cancel-in-progress: false
+
+jobs:
+  generate-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies and Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright google-genai beautifulsoup4
+          playwright install chromium
+
+      - name: Sanitize plugin name
+        id: sanitize
+        env:
+          RAW_PLUGIN_NAME: ${{ inputs.plugin_name }}
+        run: |
+          CLEAN_NAME=$(python - <<'PY'
+          import os, re
+          parts = re.findall(r"[A-Za-z0-9]+", os.environ["RAW_PLUGIN_NAME"])
+          pascal = "".join(p[0].upper() + p[1:] for p in parts)
+          if pascal and pascal[0].isdigit():
+              pascal = "Site" + pascal
+          print(pascal)
+          PY
+          )
+          if [ -z "$CLEAN_NAME" ]; then
+            echo "Invalid plugin_name" >&2
+            exit 1
+          fi
+          echo "plugin_name=$CLEAN_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Generate plugin via Gemini
+        env:
+          PLUGIN_NAME: ${{ steps.sanitize.outputs.plugin_name }}
+          SITE_URL: ${{ inputs.site_url }}
+          SAMPLE_VIDEO_URL: ${{ inputs.sample_video_url }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/generate_plugin.py
+
+      - name: Build .cs3 plugin (with 1-step Gemini auto-fix retry)
+        env:
+          PLUGIN_NAME: ${{ steps.sanitize.outputs.plugin_name }}
+          SITE_URL: ${{ inputs.site_url }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          chmod +x ./gradlew
+          set +e
+          ./gradlew ":${PLUGIN_NAME}:make" --no-daemon 2>&1 | tee gradle_error.log
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            echo "Initial Gradle build failed; running --fix retry..."
+            python scripts/generate_plugin.py --fix gradle_error.log
+            ./gradlew ":${PLUGIN_NAME}:make" --no-daemon
+          fi
+
+      - name: Generate plugins.json
+        run: ./gradlew makePluginsJson --no-daemon
+
+      - name: Stage build artifacts
+        env:
+          PLUGIN_NAME: ${{ steps.sanitize.outputs.plugin_name }}
+        run: |
+          mkdir -p /tmp/cs3_out
+          cp "${PLUGIN_NAME}/build/${PLUGIN_NAME}.cs3" /tmp/cs3_out/
+          cp build/plugins.json /tmp/cs3_out/plugins.json
+
+      - name: Commit and push source to main
+        env:
+          PLUGIN_NAME: ${{ steps.sanitize.outputs.plugin_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -f gradle_error.log
+          git add settings.gradle.kts "${PLUGIN_NAME}/"
+          if ! git diff --cached --quiet; then
+            git commit -m "feat(${PLUGIN_NAME}): generate/update CS3 extension"
+            git pull --rebase origin main
+            git push origin main
+          fi
+
+      - name: Publish .cs3 and plugins.json to builds branch
+        env:
+          PLUGIN_NAME: ${{ steps.sanitize.outputs.plugin_name }}
+        run: |
+          git fetch origin builds
+          git checkout -B builds origin/builds
+          cp /tmp/cs3_out/*.cs3 ./
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          existing_path = Path("plugins.json")
+          new_path = Path("/tmp/cs3_out/plugins.json")
+
+          existing = json.loads(existing_path.read_text(encoding="utf-8")) if existing_path.exists() else []
+          incoming = json.loads(new_path.read_text(encoding="utf-8")) if new_path.exists() else []
+
+          merged = {}
+          for item in existing:
+              key = item.get("internalName") or item.get("name")
+              if key:
+                  merged[key] = item
+          for item in incoming:
+              key = item.get("internalName") or item.get("name")
+              if key:
+                  merged[key] = item
+
+          existing_path.write_text(json.dumps(list(merged.values()), indent=2) + "\n", encoding="utf-8")
+          PY
+          git add .
+          if ! git diff --cached --quiet; then
+            git commit -m "build(${PLUGIN_NAME}): publish .cs3 and plugins.json"
+            git push origin builds
+          fi
