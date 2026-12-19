@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -77,10 +78,32 @@ def extract_clean_dom(html: str, max_chars: int = 18000) -> tuple[str, list[str]
     return cleaned[:max_chars], list(dict.fromkeys(iframes))
 
 
+def fetch_static_html(url: str, timeout_s: int = 12) -> str:
+    """Fetch raw non-JS HTML to detect whether the site is an SPA shell."""
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                )
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return resp.read().decode("utf-8", errors="replace")[:10000]
+    except Exception:
+        return ""
+
+
 def inspect_url_with_playwright(url: str, timeout_ms: int = 30000) -> dict[str, Any]:
-    """Load a URL in headless Chromium and capture DOM, iframes, and media network URLs."""
+    """Load a URL in headless Chromium and capture DOM, XHR/fetch JSON APIs, iframes, and media URLs."""
+    static_html = fetch_static_html(url)
     media_urls: list[str] = []
     iframe_urls: list[str] = []
+    api_endpoints: list[dict[str, Any]] = []
+    seen_api: set[str] = set()
     html = ""
     title = ""
 
@@ -98,14 +121,40 @@ def inspect_url_with_playwright(url: str, timeout_ms: int = 30000) -> dict[str, 
         def on_request(request) -> None:
             req_url = request.url
             lower = req_url.lower()
-            if any(ext in lower for ext in (".m3u8", ".mp4", ".mpd", "embed", "player")):
+            if any(ext in lower for ext in (".m3u8", ".mp4", ".mpd", "embed", "player", "vidsrc", "vidlink", "stream")):
                 if len(media_urls) < 40 and req_url not in media_urls:
                     media_urls.append(req_url)
 
+        def on_response(response) -> None:
+            try:
+                req = response.request
+                if req.resource_type not in ("xhr", "fetch"):
+                    return
+                res_url = response.url
+                if res_url in seen_api or len(api_endpoints) >= 15:
+                    return
+                ct = (response.headers.get("content-type") or "").lower()
+                if "json" not in ct and "/api" not in res_url.lower():
+                    return
+                seen_api.add(res_url)
+                body_preview = ""
+                try:
+                    body_preview = response.text()[:1200]
+                except Exception:
+                    body_preview = ""
+                api_endpoints.append({
+                    "url": res_url,
+                    "status": response.status,
+                    "sample": body_preview,
+                })
+            except Exception:
+                pass
+
         page.on("request", on_request)
+        page.on("response", on_response)
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-            page.wait_for_timeout(3500)
+            page.wait_for_timeout(4500)
             html = page.content()
             title = page.title()
             for frame in page.frames:
@@ -122,11 +171,16 @@ def inspect_url_with_playwright(url: str, timeout_ms: int = 30000) -> dict[str, 
             browser.close()
 
     cleaned_dom, dom_iframes = extract_clean_dom(html)
+    static_dom, _ = extract_clean_dom(static_html, max_chars=4000)
     all_iframes = list(dict.fromkeys(iframe_urls + dom_iframes))
+    is_spa = len(static_dom) < 600 and len(cleaned_dom) > len(static_dom) * 2
     return {
         "url": url,
         "title": title,
+        "is_spa_shell": is_spa,
+        "static_html_excerpt": static_dom,
         "cleaned_dom": cleaned_dom,
+        "api_endpoints": api_endpoints,
         "media_urls": media_urls[:25],
         "iframe_urls": all_iframes[:20],
     }
@@ -223,18 +277,28 @@ def generate_provider_code(
         "main_url": base_url,
         "site_url": site_url,
         "site_title": site_info.get("title", ""),
+        "is_spa_shell": site_info.get("is_spa_shell", False),
+        "static_html_excerpt": site_info.get("static_html_excerpt", ""),
+        "site_api_endpoints": site_info.get("api_endpoints", []),
         "site_iframes": site_info.get("iframe_urls", []),
         "site_media": site_info.get("media_urls", []),
         "site_dom_excerpt": site_info.get("cleaned_dom", ""),
     }
     if sample_info:
         context_payload["sample_video_url"] = sample_info.get("url", "")
+        context_payload["sample_api_endpoints"] = sample_info.get("api_endpoints", [])
         context_payload["sample_iframes"] = sample_info.get("iframe_urls", [])
         context_payload["sample_media"] = sample_info.get("media_urls", [])
         context_payload["sample_dom_excerpt"] = sample_info.get("cleaned_dom", "")
 
     prompt = f"""You are an expert CloudStream3 Kotlin extension developer.
 Generate a single, complete, compilable Kotlin file `{plugin_name}Provider.kt` for CloudStream3 (`com.lagradost:cloudstream3:pre-release`).
+
+CRITICAL SPA / API RULE:
+- CloudStream3 `app.get(url)` does NOT execute JavaScript!
+- Inspect `is_spa_shell`, `static_html_excerpt`, `site_api_endpoints`, and `sample_api_endpoints`.
+- If `static_html_excerpt` is an empty SPA shell (e.g. React/Vue/Next root div) and `site_api_endpoints` / `sample_api_endpoints` contain real JSON API endpoints (like TMDB, `/api/...`, etc.), DO NOT scrape `app.get(mainUrl).document` for HTML cards — instead call those real JSON API endpoints with `app.get(apiUrl).text` + `AppUtils.parseJson<...>(text)` (with `@JsonProperty` data classes from `com.fasterxml.jackson.annotation.JsonProperty`).
+- For `loadLinks`, inspect `sample_iframes`, `sample_media`, and `sample_api_endpoints` to construct the real embed/stream URLs (and pass embed URLs to `loadExtractor(embedUrl, mainUrl, subtitleCallback, callback)` or direct `.m3u8`/`.mp4` URLs to `newExtractorLink(...)`).
 
 REQUIREMENTS:
 1. Package MUST be: `package {package_name}`
