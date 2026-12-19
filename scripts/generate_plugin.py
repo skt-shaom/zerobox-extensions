@@ -21,7 +21,28 @@ from google import genai
 from playwright.sync_api import sync_playwright
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-MODEL_NAME = "gemini-2.5-flash"
+MODEL_CANDIDATES = [
+    os.environ.get("GEMINI_MODEL", "").strip(),
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+]
+MODEL_NAME = next(m for m in MODEL_CANDIDATES if m)
+
+
+def generate_with_fallback(client: genai.Client, prompt: str) -> str:
+    """Call Gemini with automatic fallback across available flash models."""
+    last_err: Exception | None = None
+    for model in [m for m in MODEL_CANDIDATES if m]:
+        try:
+            response = client.models.generate_content(model=model, contents=prompt)
+            return strip_markdown_fences(response.text or "")
+        except Exception as exc:
+            last_err = exc
+            if "404" in str(exc) or "NOT_FOUND" in str(exc):
+                print(f"[warn] Model {model} unavailable, trying next...", file=sys.stderr)
+                continue
+            raise
+    raise RuntimeError(f"All Gemini models failed: {last_err}")
 
 
 def sanitize_plugin_name(raw_name: str) -> str:
@@ -241,8 +262,7 @@ REQUIREMENTS:
 SITE INSPECTION DATA (JSON):
 {json.dumps(context_payload, ensure_ascii=False)}
 """
-    response = client.models.generate_content(model=MODEL_NAME, contents=prompt)
-    return strip_markdown_fences(response.text or "")
+    return generate_with_fallback(client, prompt)
 
 
 def fix_provider_code(
@@ -267,8 +287,7 @@ CURRENT KOTLIN FILE:
 GRADLE ERROR LOG:
 {error_log}
 """
-    response = client.models.generate_content(model=MODEL_NAME, contents=prompt)
-    return strip_markdown_fences(response.text or "")
+    return generate_with_fallback(client, prompt)
 
 
 def main() -> int:
