@@ -1,1 +1,23 @@
-[]
+[
+  {
+    "iconUrl": "https://www.google.com/s2/favicons?domain=cinejoy.pk&sz=%size%",
+    "fileHash": "sha256-34206b929ec0e8165581fdc7a1030dc719d477b38fddd3659ec52fb42c9b95c8",
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/skt-shaom/zerobox-extensions",
+    "fileSize": 11776,
+    "status": 1,
+    "language": "en",
+    "authors": [
+      "Zerobox"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries"
+    ],
+    "version": 1,
+    "internalName": "Cinejoy",
+    "description": "Auto-generated Zerobox extension for Cinejoy (cinejoy.pk)",
+    "url": "https://raw.githubusercontent.com/skt-shaom/zerobox-extensions/builds/Cinejoy.cs3",
+    "name": "Cinejoy"
+  }
+]
